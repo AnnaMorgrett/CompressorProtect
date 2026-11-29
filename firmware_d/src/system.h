@@ -9,7 +9,6 @@
 #define SYSTEM_H
 
 #include "config.h"
-#include "regs.h"
 
 /* Persistent configuration stored in the top 64-byte Flash page (0x08003FC0).
  * Must be exactly 64 bytes so one fast-page erase/write commits the entire struct. */

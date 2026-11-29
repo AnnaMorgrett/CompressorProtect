@@ -1,4 +1,4 @@
-/* [#01] config.h - Hardware pin map, ADC/clock constants, feature switches, and defaults.
+/* [#01] config.h - Hardware pin map, ADC/clock constants, feature switches, register bits, and defaults.
  * Target MCU: WCH CH32V003A4M6 (SOP16 package, 48 MHz RISC-V core, 16 KB Flash, 2 KB SRAM).
  * Board Revision: EasyEDA V1.0 SOP16 schematic. */
 #ifndef CONFIG_H
@@ -125,7 +125,7 @@ _Static_assert(SAMPLES_PER_BLOCK == 128U && WIN_BLOCKS == 4U, "adc_dsp.c shifts 
 /* ---- Uncalibrated sensor defaults (used when Flash is blank; run the CAL wizard on every new board) */
 #define DEF_CAL_V_Q12 4096U /* 1.0000x voltage trim (nominal gain from FE_R14/FE_R8) */
 #define DEF_CAL_A_Q12 4096U /* 1.0000x current trim */
-#define DEF_ZERO_Q6   0U    /* No zero-input noise floor subtracted until C-0 is run */
+#define DEF_ZERO_Q6 0U      /* No zero-input noise floor subtracted until C-0 is run */
 
 /* These are the values the chip uses the very first time (or after "rSt" reset in the Settings menu).
  * The user can change them later with the buttons. */
@@ -139,5 +139,59 @@ _Static_assert(SAMPLES_PER_BLOCK == 128U && WIN_BLOCKS == 4U, "adc_dsp.c shifts 
 #define DEF_TOC_DS 5U    /* P07: Running over-current trip delay = 0.5 s (5 x 0.1 s) */
 #define DEF_DELAY_MIN 5U /* P08: Compressor anti-short-cycle startup delay = 5 minutes */
 #define DEF_RET_CNT 3U   /* P09: Consecutive OC trips allowed before permanent LOC3 lockout */
+
+/* ============================================================================
+ * HARDWARE REGISTER BIT DEFINITIONS & CPU HELPERS (CH32V003 Datasheet)
+ * Rule: no unexplained "1UL << 15" or "0x804" anywhere else in the codebase.
+ * Names are prefixed REG_ so they never clash with ch32fun.
+ * ============================================================================ */
+
+/* ---- CPU: interrupt system control ---------------------------------------- */
+/* INTSYSCR is CSR 0x804. Value 0 = HPE (hardware stacking) and hardware nesting OFF, so GCC's normal
+ * interrupt prologue saves every register (ch32fun notes: HPE does not preserve s0/s1). */
+static inline void cpu_hpe_off(void)
+{
+    __asm__ volatile("csrw 0x804, %0" : : "r"(0));
+}
+
+/* ---- AFIO ------------------------------------------------------------------ */
+#define REG_AFIO_PA12_REMAP (1UL << 15) /* PCFR1: 1 = PA1/PA2 become crystal pins; 0 = normal GPIO/ADC */
+
+/* ---- SysTick (CTLR bits) --------------------------------------------------- */
+#define REG_SYSTICK_ENABLE (1UL << 0)     /* Counter enable                          */
+#define REG_SYSTICK_IRQ_ENABLE (1UL << 1) /* Interrupt on compare match              */
+#define REG_SYSTICK_CLK_HCLK (1UL << 2)   /* 1 = count at HCLK (48 MHz), 0 = HCLK/8  */
+
+/* ---- Independent watchdog -------------------------------------------------- */
+#define REG_IWDG_KEY_UNLOCK 0x5555U /* Allow writing PSCR / RLDR               */
+#define REG_IWDG_KEY_RELOAD 0xAAAAU /* "Kick": reload the counter              */
+#define REG_IWDG_KEY_START 0xCCCCU  /* Start counting                          */
+#define REG_IWDG_BUSY_MASK 0x3U     /* STATR bits PVU | RVU: register update still running */
+
+/* ---- Flash controller (FLASH->CTLR / STATR) -------------------------------- */
+#define REG_FLASH_KEY1 0x45670123UL        /* Unlock key 1 (KEYR and MODEKEYR)       */
+#define REG_FLASH_KEY2 0xCDEF89ABUL        /* Unlock key 2                           */
+#define REG_FLASH_CTLR_START (1UL << 6)    /* Start erase / program                  */
+#define REG_FLASH_CTLR_LOCK (1UL << 7)     /* Normal flash lock                      */
+#define REG_FLASH_CTLR_FLOCK (1UL << 15)   /* Fast-mode lock                         */
+#define REG_FLASH_CTLR_FTPG (1UL << 16)    /* Fast page program (64 bytes)           */
+#define REG_FLASH_CTLR_FTER (1UL << 17)    /* Fast page erase (64 bytes)             */
+#define REG_FLASH_CTLR_BUFLOAD (1UL << 18) /* Latch one word into the page buffer    */
+#define REG_FLASH_CTLR_BUFRST (1UL << 19)  /* Clear the page buffer                  */
+#define REG_FLASH_STATR_BUSY (1UL << 0)    /* Operation in progress                  */
+
+/* ---- ADC ------------------------------------------------------------------- */
+#define REG_ADC_CTLR1_SCAN (1UL << 8)        /* Scan mode over the regular sequence      */
+#define REG_ADC_CTLR2_JEXTSEL_SW (7UL << 12) /* Injected group trigger = software        */
+#define REG_ADC_CTLR2_JEXTTRIG (1UL << 15)   /* Enable injected trigger                  */
+#define REG_ADC_CTLR2_JSWSTART (1UL << 21)   /* Start injected conversion now            */
+#define REG_ADC_STATR_JEOC (1UL << 2)        /* Injected conversion finished             */
+#define REG_ADC_SAMPTR_BITS 3U               /* Bits per channel in SAMPTR2              */
+#define REG_ADC_RSQR1_LEN_SHIFT 20U          /* RSQR1: sequence length - 1 field         */
+#define REG_ADC_RSQR3_SLOT_SHIFT 5U          /* RSQR3: bits per sequence slot            */
+#define REG_ADC_ISQR_JSQ4_SHIFT 15U          /* ISQR: channel number of a 1-step injected group */
+
+/* ---- TIM1 ------------------------------------------------------------------ */
+#define REG_TIM1_MMS_UPDATE (2U << 4) /* CTLR2 MMS = 010: update event drives TRGO (ADC trigger) */
 
 #endif /* CONFIG_H */
