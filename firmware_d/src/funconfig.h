@@ -21,8 +21,8 @@
 #define FUNCONF_DEBUG_HARDFAULT   0          /* Let IWDG reset the MCU instead of halting on fault */
 
 /* Debug printing over SWIO (UART TX shares PD5 with Status LED, so UART printf stays off) */
-#define FUNCONF_USE_DEBUGPRINTF   0
+#define FUNCONF_USE_DEBUGPRINTF   1
 #define FUNCONF_USE_UARTPRINTF    0
-#define FUNCONF_NULL_PRINTF       1
+#define FUNCONF_NULL_PRINTF       0
 
 #endif /* _FUNCONFIG_H */

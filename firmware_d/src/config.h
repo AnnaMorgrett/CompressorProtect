@@ -14,7 +14,7 @@
 /* ---- Feature Switches --------------------------------------------------- */
 #define ENABLE_CT             1   /* 1 = Enable ZHT103 current sensing on PA1 */
 #define ENABLE_NTC            0   /* 0 = Disabled (PC1/PC2 lack ADC channels on SOP16) */
-#define ENABLE_SWIO_LOG       0   /* 1 = Print live telemetry over SWIO every 500 ms */
+#define ENABLE_SWIO_LOG       1   /* 1 = Print live telemetry over SWIO every 500 ms */
 #define KEY_DEBUG             0   /* 1 = Show raw KEY ADC counts on display (relay OFF) */
 
 #if ENABLE_NTC

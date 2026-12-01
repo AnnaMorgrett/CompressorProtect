@@ -17,6 +17,10 @@ static void pin_init_group(const uint8_t *pins, uint8_t count, uint8_t mode, int
     }
 }
 
+#if ENABLE_SWIO_LOG
+void SetupDebugPrintf(void);
+#endif
+
 void hal_init(void)
 {
     static const uint8_t out_low_pins[]  = { PIN_RELAY, PIN_BUZZER, PIN_LED };
