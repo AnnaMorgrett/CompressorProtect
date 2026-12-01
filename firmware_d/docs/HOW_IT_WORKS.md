@@ -40,7 +40,11 @@ flowchart TD
   G -- yes --> H["mode_cal: Calibration"] --> Z(["donE: power cycle needed"])
   G -- no --> I{"OK button held?"}
   I -- yes --> J["mode_settings: Settings menu"] --> Z
-  I -- no --> K["fsm_init: start protection"]
+  I -- no --> M{"Minus button held?"}
+  M -- yes --> N["mode_scan: bench ADC scan page, relay stays OFF"]
+  M -- no --> P{"Plus button held?"}
+  P -- yes --> Q["mode_keys: keypad learning, relay stays OFF"]
+  P -- no --> K["fsm_init: start protection"]
   K --> L1["Main loop forever"]
   L1 --> L2["1 feed watchdog if sensing alive"] --> L3["2 adc_service"] --> L4["3 input_poll: buttons"] --> L5["4 fsm_step: decisions"] --> L6["5 display_flush"] --> L1
 ```
@@ -93,7 +97,7 @@ flowchart TD
   C -- no --> D{"Voltage above OV for 3 waves in a row?"}
   D -- yes --> T2["TRIP E-OV: relay OFF now"]
   D -- no --> E{"Still inside the start-up window P06?"}
-  E -- yes --> F{"Current above inrush limit?"}
+  E -- yes --> F{"Current above inrush limit for 2 blocks in a row?"}
   F -- yes --> T3["TRIP E-OC: relay OFF now"]
   F -- no --> OK(["All fine"])
   E -- no --> G{"Current above normal limit P04?"}
@@ -111,9 +115,9 @@ After power-on and after every trip the relay stays OFF for P08 minutes. The tim
 
 ```mermaid
 flowchart TD
-  A(["fsm_step in DELAY state"]) --> B{"Measuring still alive?"}
+  A(["fsm_step in DELAY state"]) --> B{"Measuring alive and chip supply above 2.9 V?"}
   B -- no --> C["Show E-SE and restart countdown"]
-  B -- yes --> D{"Voltage inside safe start window?"}
+  B -- yes --> D{"Calm 320 ms voltage inside safe start window?"}
   D -- no --> E["Restart countdown at full P08 minutes, blink E-UV or E-OV"]
   D -- yes --> F["Count down one second at a time, show MM:SS"]
   F --> G{"Countdown reached 0?"}
@@ -182,6 +186,38 @@ flowchart TD
 | `Sett`, `P01`..`P09`, `SAVE`, `rSt`, `donE`, `Err` | Settings menu |
 | `C-0`, `C-V`, `C-A` | Calibration steps |
 
+## Buttons (resistor values on your PCB)
+Three buttons share pin PD6 with a 10 k pull-up. ADC = 1023 x R / (10 k + R).
+| Button | Resistor | Expected ADC | Accepted range |
+|---|---|---|---|
+| None | - | 1023 | 768 and up |
+| Minus | 10 k | about 512 | 410 to 767 |
+| OK | 4.3 k | about 308 | 200 to 409 |
+| Plus | 1 k | about 93 | 0 to 199 |
+
+## Bench ADC scan page (hold "-" while powering on)
+For testing the sensors on the bench with a low-voltage signal. The relay stays OFF. The display shows `SCAn`, then pages (name 0.8 s, then live number 2.2 s). OK = next page, - = previous page, + = forget lowest/highest (`rSt`). Power-cycle to leave.
+| Page | Shows | What is good |
+|---|---|---|
+| `Udd` | Chip supply in millivolts | About 4900 on 5 V; below 2900 triggers `E-SE` |
+| `dC-V` / `dC-A` | DC level of the sensor (0-1023) | About 512 |
+| `Lo-V` / `Lo-A` | Lowest sample seen | Must stay above 0 |
+| `Hi-V` / `Hi-A` | Highest sample seen | Must stay below 1023 |
+| `rS-V` / `rS-A` | AC RMS in hundredths of a count (550 = 5.50). With nothing connected = noise. From 100 counts: `H` + whole counts | Small noise |
+
+## Keypad learning (hold "+" while powering on)
+The chip learns your real keypad: press every button, every pair and all three, and **hold each for 1 second**. It averages the readings, beeps, shows the number it found, then asks you to release. The relay stays OFF.
+Display = step number + three slots for `-`, `OK` (drawn `O`) and `+`:
+| Display | Press and hold | Display | Press and hold |
+|---|---|---|---|
+| `0   ` | nothing | `4-O ` | - and OK |
+| `1-  ` | - alone | `5- +` | - and + |
+| `2 O ` | OK alone | `6 O+` | OK and + |
+| `3  +` | + alone | `7-O+` | all three |
+
+Result: `donE` = saved. `Er35` (two digits) = those two steps read too close together, nothing saved. `Er00` = nothing-pressed read too low. `Err` = flash write failed.
+After learning, two or three buttons pressed together do nothing, and the leftover button is ignored until everything is released.
+
 ## LED and buzzer
 | LED | Meaning | Buzzer | Meaning |
 |---|---|---|---|
@@ -202,6 +238,12 @@ flowchart TD
 | P07 | Over-current delay | 0.5 s | 0.1-5.0 |
 | P08 | Restart delay | 5 min | 1-10 |
 | P09 | OC trips before lockout | 3 | 1-5 |
+
+## Safety features added in the latest version
+- Two alternating Flash pages with checksum and save counter: a power cut while saving cannot lose your calibration.
+- E-SE sensor error also triggers if the chip supply drops below 2.9 V.
+- The program is limited to 16256 bytes by the linker so it cannot overwrite the settings pages.
+- The display and the restart countdown use a calm 16-cycle (320 ms) average; protection trips still use the fast 20 ms value.
 
 ## Glossary
 - **ADC**: turns a voltage on a pin into a number 0..1023.

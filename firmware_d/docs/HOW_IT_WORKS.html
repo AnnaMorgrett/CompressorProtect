@@ -54,7 +54,11 @@ code{background:rgba(127,127,127,.18);padding:1px 6px;border-radius:5px;font-fam
   G -- yes --> H["mode_cal: Calibration"] --> Z(["donE: power cycle needed"])
   G -- no --> I{"OK button held?"}
   I -- yes --> J["mode_settings: Settings menu"] --> Z
-  I -- no --> K["fsm_init: start protection"]
+  I -- no --> M{"Minus button held?"}
+  M -- yes --> N["mode_scan: bench ADC scan page, relay stays OFF"]
+  M -- no --> P{"Plus button held?"}
+  P -- yes --> Q["mode_keys: keypad learning, relay stays OFF"]
+  P -- no --> K["fsm_init: start protection"]
   K --> L1["Main loop forever"]
   L1 --> L2["1 feed watchdog if sensing alive"] --> L3["2 adc_service"] --> L4["3 input_poll: buttons"] --> L5["4 fsm_step: decisions"] --> L6["5 display_flush"] --> L1</pre></div></section>
 <section><h2>3. How a measurement is made (adc_dsp.c)</h2><p>No program code is needed to take samples: a timer, the ADC and a DMA “robot” do it by themselves. Only once per 20 ms (one wave of 50 Hz mains) does an interrupt wake the CPU to do the math.</p><div class="diagram"><pre class="mermaid">flowchart LR
@@ -83,7 +87,7 @@ code{background:rgba(127,127,127,.18);padding:1px 6px;border-radius:5px;font-fam
   C -- no --> D{"Voltage above OV for 3 waves in a row?"}
   D -- yes --> T2["TRIP E-OV: relay OFF now"]
   D -- no --> E{"Still inside the start-up window P06?"}
-  E -- yes --> F{"Current above inrush limit?"}
+  E -- yes --> F{"Current above inrush limit for 2 blocks in a row?"}
   F -- yes --> T3["TRIP E-OC: relay OFF now"]
   F -- no --> OK(["All fine"])
   E -- no --> G{"Current above normal limit P04?"}
@@ -93,9 +97,9 @@ code{background:rgba(127,127,127,.18);padding:1px 6px;border-radius:5px;font-fam
   I -- yes --> T3
   I -- no --> OK</pre></div></section>
 <section><h2>6. The waiting countdown (DELAY state)</h2><p>After power-on and after every trip the relay stays OFF for P08 minutes. The timer only runs while the mains voltage is in the safe window. This protects the compressor from quick restarts.</p><div class="diagram"><pre class="mermaid">flowchart TD
-  A(["fsm_step in DELAY state"]) --> B{"Measuring still alive?"}
+  A(["fsm_step in DELAY state"]) --> B{"Measuring alive and chip supply above 2.9 V?"}
   B -- no --> C["Show E-SE and restart countdown"]
-  B -- yes --> D{"Voltage inside safe start window?"}
+  B -- yes --> D{"Calm 320 ms voltage inside safe start window?"}
   D -- no --> E["Restart countdown at full P08 minutes, blink E-UV or E-OV"]
   D -- yes --> F["Count down one second at a time, show MM:SS"]
   F --> G{"Countdown reached 0?"}
@@ -152,6 +156,35 @@ code{background:rgba(127,127,127,.18);padding:1px 6px;border-radius:5px;font-fam
 <tr><td><code>Sett</code>, <code>P01</code> to <code>P09</code>, <code>SAVE</code>, <code>rSt</code>, <code>donE</code>, <code>Err</code></td><td>Settings menu</td></tr>
 <tr><td><code>C-0</code>, <code>C-V</code>, <code>C-A</code></td><td>Calibration steps</td></tr></table></div></section>
 
+<section><h2>Buttons (resistor values on your PCB)</h2><p>The three buttons share one pin (PD6) with a 10 k pull-up. Each button adds a different resistor, giving a different ADC number.</p><div class="scroll"><table>
+<tr><th>Button</th><th>Resistor</th><th>Expected ADC</th><th>Accepted range</th></tr>
+<tr><td>None</td><td>-</td><td>1023</td><td>768 and up</td></tr>
+<tr><td>Minus</td><td>10 k</td><td>about 512</td><td>410 to 767</td></tr>
+<tr><td>OK</td><td>4.3 k</td><td>about 308</td><td>200 to 409</td></tr>
+<tr><td>Plus</td><td>1 k</td><td>about 93</td><td>0 to 199</td></tr></table></div></section>
+
+<section><h2>Bench ADC scan page (hold “−” while powering on)</h2>
+<p>For testing the sensors on the bench with a low-voltage signal. The relay stays OFF. The display shows <code>SCAn</code>, then pages. Each page shows its name for 0.8 s and then its live number for 2.2 s. <b>OK</b> = next page, <b>−</b> = previous page, <b>+</b> = forget the lowest/highest values (<code>rSt</code>). Power-cycle to leave.</p>
+<div class="scroll"><table>
+<tr><th>Page</th><th>Shows</th><th>What is good</th></tr>
+<tr><td><code>Udd</code></td><td>Chip supply in millivolts</td><td>About 4900 on 5 V. Below 2900 triggers <code>E-SE</code>.</td></tr>
+<tr><td><code>dC-V</code> / <code>dC-A</code></td><td>DC level of the voltage / current sensor (0 to 1023)</td><td>About 512, the middle of the range</td></tr>
+<tr><td><code>Lo-V</code> / <code>Lo-A</code></td><td>Lowest sample seen</td><td>Must stay above 0 (0 = clipping)</td></tr>
+<tr><td><code>Hi-V</code> / <code>Hi-A</code></td><td>Highest sample seen</td><td>Must stay below 1023 (1023 = clipping)</td></tr>
+<tr><td><code>rS-V</code> / <code>rS-A</code></td><td>AC RMS in hundredths of a count (550 = 5.50 counts). With nothing connected this is the sensor noise. From 100 counts up it shows <code>H</code> and whole counts (<code>H123</code>).</td><td>Noise should be small (about 50 to 100 means 0.5 to 1 count)</td></tr></table></div></section>
+
+<section><h2>Keypad learning (hold “+” while powering on)</h2>
+<p>The chip learns your real keypad: you press every button, every pair and all three, and <b>hold each for 1 second</b>. It averages the readings, beeps, shows the number it found, and then asks you to release. The relay stays OFF.</p>
+<p>The display shows a step number, then three slots for the buttons <code>−</code>, <code>OK</code> (drawn as <code>O</code>) and <code>+</code>:</p>
+<div class="scroll"><table>
+<tr><th>Display</th><th>Press and hold</th><th>Display</th><th>Press and hold</th></tr>
+<tr><td><code>0&nbsp;&nbsp;&nbsp;</code></td><td>nothing</td><td><code>4-O&nbsp;</code></td><td>− and OK</td></tr>
+<tr><td><code>1-&nbsp;&nbsp;</code></td><td>− alone</td><td><code>5-&nbsp;+</code></td><td>− and +</td></tr>
+<tr><td><code>2&nbsp;O&nbsp;</code></td><td>OK alone</td><td><code>6&nbsp;O+</code></td><td>OK and +</td></tr>
+<tr><td><code>3&nbsp;&nbsp;+</code></td><td>+ alone</td><td><code>7-O+</code></td><td>all three</td></tr></table></div>
+<p>At the end the chip checks that every single button can be told apart from every other state, then saves. <code>donE</code> = saved. <code>Er35</code> (two digits) = those two steps read too close together, nothing saved: run it again and press firmly. <code>Er00</code> = nothing-pressed read too low (a stuck button?). <code>Err</code> = the flash write failed.</p>
+<p>After learning, two or three buttons pressed together do nothing, and the button left over when you let go of the other one is ignored until everything is released.</p></section>
+
 <section><h2>LED and buzzer</h2><div class="scroll"><table>
 <tr><th>LED</th><th>Meaning</th><th>Buzzer</th><th>Meaning</th></tr>
 <tr><td>Solid</td><td>Relay ON</td><td>1 beep</td><td>Relay switched on, or saved</td></tr>
@@ -178,7 +211,9 @@ code{background:rgba(127,127,127,.18);padding:1px 6px;border-radius:5px;font-fam
 <li><b>Anti-short-cycle delay</b>: the compressor always waits P08 minutes before a restart.</li>
 <li><b>Hysteresis</b>: the start window is narrower than the trip window, so the relay does not chatter.</li>
 <li><b>Lockout memory</b>: the over-current trip counter is stored in Flash, so unplugging does not reset it.</li>
-<li><b>Checksum</b> on saved settings: damaged data is ignored and defaults are used.</li></ul></section>
+<li><b>Two flash pages</b> for your settings, written alternately with a checksum and a save counter. A power cut while saving can only damage the page being written, so the previous good copy (and your calibration) survives.</li>
+<li><b>Sensor error E-SE</b>: if measuring stops, or the chip supply drops below 2.9 V, the relay goes OFF and will not restart.</li>
+<li><b>Program size guard</b>: the linker script limits the program to 16256 bytes, so it can never overwrite the settings pages.</li></ul></section>
 
 <section><h2>Glossary</h2><div class="scroll"><table>
 <tr><td><b>ADC</b></td><td>Turns a voltage on a pin into a number 0 to 1023.</td></tr>
