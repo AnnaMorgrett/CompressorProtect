@@ -76,7 +76,10 @@ static void flash_write_page(uint32_t addr, const SystemConfig_t *cfg)
     FLASH->CTLR &= ~REG_FLASH_CTLR_FTPG;
     FLASH->CTLR |= REG_FLASH_CTLR_LOCK | REG_FLASH_CTLR_FLOCK;
 
-    if (dma_active) NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+    if (dma_active) {
+        adc_resync();
+        NVIC_EnableIRQ(DMA1_Channel1_IRQn);
+    }
 }
 
 void nvm_params_defaults(SystemConfig_t *c)
@@ -134,12 +137,18 @@ void nvm_load(void)
         active_addr = use_a ? NVM_PAGE_A_ADDR : NVM_PAGE_B_ADDR;
         active_seq  = use_a ? seq_a : seq_b;
         memcpy(&g_cfg, (const void *)active_addr, sizeof(g_cfg));
+
+        /* Plausibility guard: ensure positive gains and non-overlapping hysteresis window. */
+        if (g_cfg.cal_v_q12 > 0U && g_cfg.cal_a_q12 > 0U &&
+            (uint32_t)g_cfg.ov_v > ((uint32_t)g_cfg.uv_v + (2UL * g_cfg.hys_v))) {
+            return;
+        }
     } else {
         active_addr = 0UL;
         active_seq  = 0UL;
-        nvm_all_defaults(&g_cfg);
-        (void)nvm_save();
     }
+    nvm_all_defaults(&g_cfg);
+    (void)nvm_save();
 }
 
 void nvm_clear_fail(void)

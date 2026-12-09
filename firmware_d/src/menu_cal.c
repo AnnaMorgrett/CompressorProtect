@@ -41,9 +41,11 @@ static const Param_t k_params[] = {
 __attribute__((noinline)) static void ui_idle(void)
 {
     hal_wdg_kick();
+    if (g_block_ready) adc_process_pending();
     adc_service();
     input_poll();
     display_flush();
+    hal_log();
 }
 
 static void wait_ms(uint32_t ms)
@@ -109,7 +111,7 @@ static bool window_ok(void)
 
 void mode_settings(void)
 {
-    hal_relay_set(false);
+    hal_relay_set(true);
     alerts_set_led(LED_SLOW);
     wait_ok("Sett");
 
@@ -165,85 +167,12 @@ void mode_settings(void)
 }
 
 /* ---- Mode 3: Sensor Calibration ("C-0", "C-V", "C-A") ------------------- */
-typedef struct {
-    uint32_t ema_q8;
-    uint16_t hist[3];
-    uint16_t shown;
-    uint32_t last_ms;
-    uint8_t  count;
-} CalView_t;
-
-static uint16_t cal_view_update(CalView_t *v, uint16_t sample)
+static void cal_apply_trim(uint16_t *trim_q12, KeyEvent_t e)
 {
-    if (v->count < 3U) {
-        v->hist[v->count++] = sample;
-        uint16_t init_val = (v->count == 3U)
-                          ? math_median3(v->hist[0], v->hist[1], v->hist[2])
-                          : sample;
-        v->ema_q8  = (uint32_t)init_val << 8;
-        v->shown   = init_val;
-        v->last_ms = g_ms;
-        return v->shown;
-    }
-
-    v->hist[0] = v->hist[1];
-    v->hist[1] = v->hist[2];
-    v->hist[2] = sample;
-
-    uint16_t med  = math_median3(v->hist[0], v->hist[1], v->hist[2]);
-    uint32_t x_q8 = (uint32_t)med << 8;
-    if (x_q8 >= v->ema_q8) v->ema_q8 += (x_q8 - v->ema_q8 + 32U) >> 6;
-    else                   v->ema_q8 -= (v->ema_q8 - x_q8 + 32U) >> 6;
-
-    if ((uint32_t)(g_ms - v->last_ms) >= 500UL) {
-        v->last_ms = g_ms;
-        uint16_t avg = (uint16_t)((v->ema_q8 + 128U) >> 8);
-        if (math_abs_diff_u16(avg, v->shown) >= 2U) v->shown = avg;
-    }
-    return v->shown;
-}
-
-static uint16_t scale_u16(uint16_t val, uint16_t num, uint16_t den)
-{
-    uint32_t s = ((uint32_t)val * num + (den >> 1)) / den;
-    return (s > 65535UL) ? 65535U : (uint16_t)s;
-}
-
-static void cal_view_rescale(CalView_t *v, uint16_t old_trim, uint16_t new_trim)
-{
-    if (v->count == 0U || old_trim == 0U || old_trim == new_trim) return;
-    uint32_t half = (uint32_t)old_trim >> 1;
-
-    /* Scale Q8 EMA in 32-bit arithmetic (avoids pulling in 64-bit software division). */
-    uint32_t hi = v->ema_q8 >> 8;
-    uint32_t lo = v->ema_q8 & 0xFFU;
-    uint32_t hn = hi * new_trim;
-    uint32_t q  = hn / old_trim;
-    uint32_t r  = hn % old_trim;
-    v->ema_q8   = (q << 8) + ((r << 8) + lo * new_trim + half) / old_trim;
-    if (v->ema_q8 > 0x00FFFFFFUL) v->ema_q8 = 0x00FFFFFFUL;
-
-    for (uint8_t i = 0; i < 3U; i++) {
-        v->hist[i] = scale_u16(v->hist[i], new_trim, old_trim);
-    }
-    v->shown   = (uint16_t)((v->ema_q8 + 128U) >> 8);
-    v->last_ms = g_ms;
-}
-
-static void cal_show_val(bool is_amps, uint16_t val)
-{
-    if (is_amps) display_labeled('A', val);
-    else         display_uint_pad4(val);
-}
-
-static void cal_apply_trim(CalView_t *view, uint16_t *trim_q12, KeyEvent_t e, bool is_amps)
-{
-    uint16_t old_trim = *trim_q12;
-    int32_t  step     = input_is_repeating() ? 24 : 2;
-    int32_t  delta    = (e == KEY_EVT_PLUS) ? step : -step;
-    *trim_q12 = math_clamp_u16((int32_t)old_trim + delta, 512U, 65535U);
-    cal_view_rescale(view, old_trim, *trim_q12);
-    if (view->count > 0U) cal_show_val(is_amps, view->shown);
+    int32_t step  = input_is_repeating() ? 24 : 2;
+    int32_t delta = (e == KEY_EVT_PLUS) ? step : -step;
+    *trim_q12 = math_clamp_u16((int32_t)(*trim_q12) + delta, 512U, 65535U);
+    adc_filter_reset();
 }
 
 void mode_cal(void)
@@ -275,68 +204,47 @@ void mode_cal(void)
     /* Step 2 ("C-V"): Trim voltage gain against reference multimeter (0.1 V). */
     display_text("C-V");
     input_wait_release();
-    CalView_t cv      = { 0 };
-    uint32_t  last_bv = g_sens.blocks;
+    adc_filter_reset();
     for (;;) {
         ui_idle();
         KeyEvent_t e = input_get_event();
         if (e == KEY_EVT_PLUS || e == KEY_EVT_MINUS) {
-            cal_apply_trim(&cv, &g_cfg.cal_v_q12, e, false);
+            cal_apply_trim(&g_cfg.cal_v_q12, e);
         }
         if (e == KEY_EVT_OK) break;
-        if (g_sens.blocks != last_bv) {
-            last_bv = g_sens.blocks;
-            cal_show_val(false, cal_view_update(&cv, g_sens.vac_win_dv));
-        }
+        display_uint_pad4(g_sens.vac_disp_dv);
     }
 
 #if ENABLE_CT
-    /* Step 3 ("C-A"): Energize relay on OK and trim current, or press '+' to skip. */
-    fsm_refresh_limits();
+    /* Step 3 ("C-A"): Energize relay unconditionally on OK and trim current, or '+' to skip. */
     display_text("C-A");
     input_wait_release();
-    bool      running = false;
-    CalView_t ca      = { 0 };
-    uint32_t  last_ba = g_sens.blocks;
+    bool running = false;
     for (;;) {
         ui_idle();
         KeyEvent_t e = input_get_event();
         if (!running) {
-            if (e == KEY_EVT_PLUS) break;
-            if (e == KEY_EVT_OK) {
-                if (fsm_voltage_ok_to_start()) {
-                    fsm_relay_on();
-                    running = true;
-                    ca      = (CalView_t){ 0 };
-                    last_ba = g_sens.blocks;
-                } else {
-                    bool ov = g_sens.vac_raw_dv > ((g_cfg.ov_v - g_cfg.hys_v) * 10U);
-                    flash_message(ov ? "E-OV" : "E-UV", 1000UL);
-                }
+            if (e == KEY_EVT_PLUS) {
+                hal_relay_set(false);
+                break;
             }
-            display_text("C-A");
-            continue;
-        }
-        if (fsm_fault() != FAULT_NONE) {
-            hal_relay_set(false);
-            alerts_beep(BEEP_ALERT);
-            flash_message(fsm_fault_text(fsm_fault()), 2000UL);
-            running = false;
-            display_text("C-A");
-            input_wait_release();
+            if (e == KEY_EVT_OK) {
+                adc_filter_reset();
+                hal_relay_set(true);
+                running = true;
+            } else {
+                display_text("C-A");
+            }
             continue;
         }
         if (e == KEY_EVT_PLUS || e == KEY_EVT_MINUS) {
-            cal_apply_trim(&ca, &g_cfg.cal_a_q12, e, true);
+            cal_apply_trim(&g_cfg.cal_a_q12, e);
         }
         if (e == KEY_EVT_OK) {
             hal_relay_set(false);
             break;
         }
-        if (g_sens.blocks != last_ba) {
-            last_ba = g_sens.blocks;
-            cal_show_val(true, cal_view_update(&ca, g_sens.i_win_ca));
-        }
+        display_labeled('A', g_sens.i_disp_ca);
     }
 #endif
 

@@ -1,4 +1,4 @@
-/* input_alerts.c - Resistor-ladder keypad scanner (PD6), CAL jumper (PC6), and
+/* input_alerts.c - Resistor-ladder keypad scanner (PD6) and
  * non-blocking SysTick-driven status LED (PD5) & piezo buzzer (PC0) sequencers. */
 #include "system.h"
 
@@ -16,19 +16,19 @@ static bool       long_fired = false;
 static bool       repeating = false;
 static bool       chord_latch = false;
 
-/* 8-sample trimmed mean (drops min & max) to reject isolated EMI spikes on PD6. */
+/* 4-sample trimmed mean (drops min & max, averages 2) to halve IRQ-off time. */
 static uint16_t read_key_adc(void)
 {
     uint32_t sum  = 0;
     uint16_t vmin = 1023U;
     uint16_t vmax = 0U;
-    for (uint8_t i = 0; i < 8U; i++) {
+    for (uint8_t i = 0; i < 4U; i++) {
         uint16_t s = adc_read_injected(ADC_CH_KEY);
         sum += s;
         if (s < vmin) vmin = s;
         if (s > vmax) vmax = s;
     }
-    return (uint16_t)((sum - vmin - vmax + 3U) / 6U);
+    return (uint16_t)((sum - vmin - vmax + 1U) / 2U);
 }
 
 uint16_t input_debug_raw(void)
@@ -160,6 +160,7 @@ void input_wait_release(void)
 
     while ((uint32_t)(g_ms - t0) < 1500UL) {
         hal_wdg_kick();
+        if (g_block_ready) adc_process_pending();
         display_flush();
         if ((uint32_t)(g_ms - last_t) >= KEY_SCAN_MS) {
             last_t = g_ms;
@@ -184,17 +185,9 @@ static bool key_held_at_boot(KeyCode_t wanted)
 }
 
 bool input_menu_held_at_boot(void)  { return key_held_at_boot(K_MENU);  }
+bool input_scan_held_at_boot(void)  { return key_held_at_boot(K_CHORD); }
 bool input_minus_held_at_boot(void) { return key_held_at_boot(K_MINUS); }
 bool input_plus_held_at_boot(void)  { return key_held_at_boot(K_PLUS);  }
-
-bool input_cal_active(void)
-{
-    for (uint8_t i = 0; i < 5U; i++) {
-        Delay_Ms(2);
-        if (funDigitalRead(PIN_CAL)) return false;
-    }
-    return true;
-}
 
 /* ---- Non-Blocking Status LED & Buzzer Sequencer (1 ms SysTick) ---------- */
 static volatile LedMode_t led_mode = LED_OFF;

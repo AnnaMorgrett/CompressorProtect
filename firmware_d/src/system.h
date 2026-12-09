@@ -96,9 +96,11 @@ typedef struct {
     uint16_t rms_x100;  /* 320 ms AC RMS in hundredths of an ADC count */
 } ScanCh_t;
 
-extern SystemConfig_t    g_cfg;
-extern SensorData_t      g_sens;
-extern volatile uint32_t g_ms;
+extern SystemConfig_t      g_cfg;
+extern SensorData_t        g_sens;
+extern volatile uint32_t   g_ms;
+extern volatile AppMode_t  g_mode;
+extern volatile bool       g_block_ready;
 
 /* ---- Shared Inline Math Helpers ----------------------------------------- */
 static inline uint16_t math_median3(uint16_t a, uint16_t b, uint16_t c)
@@ -143,6 +145,9 @@ void        nvm_clear_fail(void);
 /* ---- adc_dsp.c ---------------------------------------------------------- */
 void        adc_init(void);
 void        adc_start(void);
+void        adc_process_pending(void);
+void        adc_resync(void);
+void        adc_filter_reset(void);
 void        adc_service(void);
 uint16_t    adc_read_injected(uint8_t channel);
 void        adc_scan_enable(bool on);
@@ -167,7 +172,7 @@ bool        input_is_repeating(void);
 void        input_wait_release(void);
 uint16_t    input_debug_raw(void);
 bool        input_menu_held_at_boot(void);
-bool        input_cal_active(void);
+bool        input_scan_held_at_boot(void);
 bool        input_minus_held_at_boot(void);
 bool        input_plus_held_at_boot(void);
 void        alerts_set_led(LedMode_t m);
@@ -178,17 +183,12 @@ void        alerts_tick_1ms(void);
 void        fsm_init(void);
 void        fsm_step(void);
 void        fsm_on_block(const SensorData_t *s);
-void        fsm_refresh_limits(void);
-void        fsm_relay_on(void);
-FaultCode_t fsm_fault(void);
-bool        fsm_voltage_ok_to_start(void);
-const char *fsm_fault_text(FaultCode_t f);
 
 /* ---- menu_cal.c --------------------------------------------------------- */
-/* Cold boot-time service modes: keep out-of-line so they do not inflate main()'s stack frame. */
-__attribute__((noinline)) void mode_settings(void);
-__attribute__((noinline)) void mode_cal(void);
-__attribute__((noinline)) void mode_scan(void);
-__attribute__((noinline)) void mode_keys(void);
+/* Boot-locked service modes: out-of-line and noreturn so they never return to main(). */
+__attribute__((noinline, noreturn)) void mode_settings(void);
+__attribute__((noinline, noreturn)) void mode_cal(void);
+__attribute__((noinline, noreturn)) void mode_scan(void);
+__attribute__((noinline, noreturn)) void mode_keys(void);
 
 #endif /* SYSTEM_H */

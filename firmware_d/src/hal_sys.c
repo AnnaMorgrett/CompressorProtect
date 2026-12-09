@@ -25,7 +25,7 @@ void hal_init(void)
 {
     static const uint8_t out_low_pins[]  = { PIN_RELAY, PIN_BUZZER, PIN_LED };
     static const uint8_t out_high_pins[] = { PIN_TM_CLK, PIN_TM_DIO };
-    static const uint8_t pullup_pins[]   = { PIN_CAL, PC1, PC2, PC7 };
+    static const uint8_t pullup_pins[]   = { PC1, PC2, PC6, PC7 };
     static const uint8_t analog_pins[]   = { PIN_VAC, PIN_CT, PIN_KEY };
 
     /* Disable HPE so GCC's standard interrupt prologue preserves all registers safely. */
@@ -107,8 +107,9 @@ bool hal_relay_is_on(void)
 void hal_log(void)
 {
 #if ENABLE_SWIO_LOG
-    static uint32_t last = 0;
-    if ((uint32_t)(g_ms - last) >= 500UL) {
+    if (g_mode == MODE_PROTECT) return;
+    static uint32_t last = 340UL;
+    if ((int32_t)(g_ms - last) >= 500) {
         last = g_ms;
         printf("V=%u raw=%u I=%u vdd=%u rmsV=%u rmsA=%u\r\n",
                g_sens.vac_disp_dv, g_sens.vac_raw_dv, g_sens.i_disp_ca,

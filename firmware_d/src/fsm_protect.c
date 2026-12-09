@@ -41,7 +41,7 @@ static void isr_trip(FaultCode_t f)
     if (fault_isr == FAULT_NONE) fault_isr = f;
 }
 
-void fsm_refresh_limits(void)
+static void fsm_refresh_limits(void)
 {
     lim_ov_dv       = g_cfg.ov_v * 10U;
     lim_uv_dv       = g_cfg.uv_v * 10U;
@@ -55,7 +55,7 @@ void fsm_refresh_limits(void)
 #endif
 }
 
-const char *fsm_fault_text(FaultCode_t f)
+static const char *fsm_fault_text(FaultCode_t f)
 {
     static const char k_codes[][5] = {
         [FAULT_NONE]   = "E---",
@@ -72,6 +72,7 @@ const char *fsm_fault_text(FaultCode_t f)
 /* Fast 20 ms ISR trip evaluation using unfiltered single-cycle RMS measurements. */
 void fsm_on_block(const SensorData_t *s)
 {
+    if (g_mode != MODE_PROTECT) return;
     if (!hal_relay_is_on()) return;
 
     uint16_t v = s->vac_raw_dv;
@@ -101,7 +102,7 @@ void fsm_on_block(const SensorData_t *s)
 #endif
 }
 
-void fsm_relay_on(void)
+static void fsm_relay_on(void)
 {
     uv_cnt    = 0U;
     ov_cnt    = 0U;
@@ -114,12 +115,7 @@ void fsm_relay_on(void)
     hal_relay_set(true);
 }
 
-FaultCode_t fsm_fault(void)
-{
-    return fault_isr;
-}
-
-bool fsm_voltage_ok_to_start(void)
+static bool fsm_voltage_ok_to_start(void)
 {
     return g_sens.blocks > 0UL && hal_dsp_alive() && hal_vdd_ok() &&
            voltage_in_start_window(g_sens.vac_raw_dv) &&
@@ -176,6 +172,7 @@ static void enter_trip(FaultCode_t f)
 
 void fsm_init(void)
 {
+    if (g_mode != MODE_PROTECT) return;
     fsm_refresh_limits();
     fault_isr = FAULT_NONE;
 #if ENABLE_CT
@@ -189,6 +186,7 @@ void fsm_init(void)
 
 void fsm_step(void)
 {
+    if (g_mode != MODE_PROTECT) return;
     KeyEvent_t ev = input_get_event();
 
     switch (st) {

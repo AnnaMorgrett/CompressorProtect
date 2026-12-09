@@ -25,13 +25,12 @@
 #define PIN_BUZZER            PC0 /* Active-high NPN driver (Q1 S8050) for buzzer */
 #define PIN_TM_DIO            PC3 /* TM1637 4-digit display DIO (push-pull) */
 #define PIN_TM_CLK            PC4 /* TM1637 4-digit display CLK (push-pull) */
-#define PIN_CAL               PC6 /* H1 pin 3: pull to GND at boot -> CAL mode */
 #define PIN_RELAY             PD4 /* Active-high NPN driver (Q2 S8050) for relay */
 #define PIN_LED               PD5 /* Front-panel status LED (active high) */
 #define PIN_KEY               PD6 /* Analog ADC6: 3-button resistor ladder ('-', 'OK', '+') */
 #define PIN_VAC               PA2 /* Analog ADC0: AC mains sense from ZMPT101B */
 #define PIN_CT                PA1 /* Analog ADC1: Compressor current sense from ZHT103 */
-/* Unused header pins PC1, PC2, and PC7 are initialized as internal pull-up inputs. */
+/* Unused header pins PC1, PC2, PC6, and PC7 are initialized as internal pull-up inputs. */
 
 /* ---- ADC Channel Mapping ------------------------------------------------ */
 #define ADC_CH_VAC            0

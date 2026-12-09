@@ -5,6 +5,25 @@
 
 ---
 
+## [1.2.0] — 2026-12-09: Boot-Locked Single-Mode & 4-Layer Real-Time Timing Refactor
+### Changed
+- **Boot-Locked Single-Mode Architecture (`system.h`, `main.c`, `menu_cal.c`):** Added `extern volatile AppMode_t g_mode` initialized to `MODE_PROTECT` and locked once after the 200 ms boot warmup. Marked `mode_settings()`, `mode_cal()`, `mode_scan()`, and `mode_keys()` as `noreturn` so execution can never fall through into `fsm_init()`/`fsm_step()`, requiring a power cycle to switch modes.
+- **Boot Button Mapping & Pin Cleanup (`config.h`, `hal_sys.c`, `input_alerts.c`, `main.c`):** Removed `PIN_CAL` (`PC6`) and moved `PC6` into `pullup_pins[]` (`{ PC1, PC2, PC6, PC7 }`). Replaced `input_cal_active()` with `input_scan_held_at_boot()` (`K_CHORD` `- + OK`), and updated `detect_boot_mode()` priority to: `- + OK` (`MODE_SCAN`) -> `-` (`MODE_CAL`) -> `OK` (`MODE_SETTINGS`) -> `+` (`MODE_KEYS`) -> `MODE_PROTECT`.
+- **Protection Isolation & Relay Bypass (`fsm_protect.c`, `menu_cal.c`):** Guarded `fsm_on_block()`, `fsm_step()`, and `fsm_init()` with `if (g_mode != MODE_PROTECT) return;`. `mode_settings()` now energizes the relay while editing until `SAVE` halts in `donE`; `mode_cal()` `C-A` removes `fsm_refresh_limits()`, `fsm_voltage_ok_to_start()`, `fsm_fault()`, and `fsm_relay_on()`, energizing the relay unconditionally via `hal_relay_set(true)` until `OK`/`+` completes `C-A`.
+- **SWIO Serial Logging Gating (`hal_sys.c`, `menu_cal.c`):** Silenced `hal_log()` when `g_mode == MODE_PROTECT` and invoked `hal_log()` inside `ui_idle()` across all service modes.
+- **Unified DSP Pipeline & 4-Layer Timing (`adc_dsp.c`, `input_alerts.c`, `display_tm1637.c`, `nvm_flash.c`, `main.c`, `menu_cal.c`):**
+  - Slimmed DMA ISR `process_block()` to single-cycle RMS (`vac_raw_dv`, `i_raw_ca`), ring push, `fsm_on_block()`, `g_sens.blocks++`, and `g_block_ready = true`; moved 16-cycle window RMS, `scan_record_peaks()`, and `filter_update()` to main-loop `adc_process_pending()`.
+  - Removed `CalView_t` in `menu_cal.c`; `C-V`/`C-A` now display `g_sens.vac_disp_dv`/`i_disp_ca` directly and call `adc_filter_reset()` on `+`/`-` trim adjustments.
+  - Added `adc_resync()` (`warmup = 2U`) in `flash_write_page()` prior to re-enabling `DMA1_Channel1_IRQn`.
+  - Halved injected ADC critical sections: 4-sample trimmed mean in `read_key_adc()` and 6-sample trimmed mean in `adc_service()`.
+  - Reduced TM1637 `tm_set()` delay from `5 us` to `3 us` and staggered the three 500 ms tasks (`adc_service()` @ `1UL`, `display_flush()` @ `170UL`, `hal_log()` @ `340UL`).
+  - Added boot NVM plausibility guard in `nvm_load()` validating `cal_v_q12 > 0`, `cal_a_q12 > 0`, and `ov_v > uv_v + 2*hys_v`.
+
+### Verified
+- **PlatformIO Clean Build (`-O2`, `rv32ec`, `ldscript_nvm.ld`):** `0` compiler warnings, `14,976` bytes Flash (`1,280` bytes below `16,256`-byte limit), `1,628` bytes RAM (`420` bytes free for stack). `pio check` (`cppcheck`) reported `0` defects.
+
+---
+
 ## [1.1.0] — 2026-11-24: Verbatim Original Master Flowchart Integration
 ### Added
 - Integrated the original, unabridged 4-part Master System Flowchart and 10-File Balanced Module Architecture verbatim into [`docs/FIRMWARE_D_ORIGINAL_BASELINE.md`](file:///c:/Users/AVS/Documents/CompressorProtect/docs/FIRMWARE_D_ORIGINAL_BASELINE.md).

@@ -9,13 +9,13 @@
 
 static uint8_t  buf[4];
 static uint8_t  shown[4] = { 0xFFU, 0xFFU, 0xFFU, 0xFFU };
-static uint32_t last_refresh = 0;
+static uint32_t last_refresh = 170UL;
 
-/* Keep one Flash copy; call overhead (~40 ns) is negligible vs the 5 us bus delay. */
+/* Keep one Flash copy; call overhead (~40 ns) is negligible vs the 3 us bus delay. */
 __attribute__((noinline)) static void tm_set(uint8_t pin, uint8_t val)
 {
     funDigitalWrite(pin, val);
-    Delay_Us(5);
+    Delay_Us(3);
 }
 
 static void tm_start(void)
@@ -137,8 +137,9 @@ void display_flush(void)
     for (uint8_t i = 0; i < 4U; i++) {
         if (buf[i] != shown[i]) changed = true;
     }
-    if (!changed && (uint32_t)(g_ms - last_refresh) < 500UL) return;
-    last_refresh = g_ms;
+    bool periodic = ((int32_t)(g_ms - last_refresh) >= 500);
+    if (!changed && !periodic) return;
+    if (periodic) last_refresh = g_ms;
 
     tm_cmd(TM_CMD_DATA_AUTOINC);
     tm_start();

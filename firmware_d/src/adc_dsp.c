@@ -1,7 +1,8 @@
 /* adc_dsp.c - Hardware-timed 6400 Hz ADC acquisition and True-RMS DSP engine.
  * Pipeline: TIM1 TRGO (6400 Hz) -> ADC1 Scan -> Circular DMA1 Ping-Pong Buffer.
  * Fires DMA1_Channel1_IRQHandler every 20 ms (128 samples = one 50 Hz cycle) to compute
- * fast single-cycle RMS (protection), 16-cycle window RMS (display/CAL), and smoothed UI. */
+ * fast single-cycle RMS & protection trips; main-loop adc_process_pending() computes
+ * the 16-cycle (320 ms) window RMS, scan metrics, and smoothed display values. */
 #include "system.h"
 
 #define BUF_HALF_WORDS  (SAMPLES_PER_BLOCK * ADC_NCH)
@@ -49,12 +50,15 @@ static const ChDesc_t k_ch[ADC_NCH] = {
 #endif
 };
 
+volatile bool g_block_ready = false;
+
 static volatile uint16_t dma_buf[2U * BUF_HALF_WORDS] __attribute__((aligned(4)));
-static uint8_t  warmup = ADC_WARMUP_BLOCKS;
-static Filter_t filt[ADC_NCH];
-static BlkSum_t ring[ADC_NCH][WIN_BLOCKS];
-static uint8_t  ring_idx;
-static uint8_t  ring_fill;
+static volatile uint8_t  warmup = ADC_WARMUP_BLOCKS;
+static Filter_t          filt[ADC_NCH];
+static volatile BlkSum_t ring[ADC_NCH][WIN_BLOCKS];
+static uint8_t           ring_idx;
+static volatile uint8_t  ring_fill;
+static const volatile uint16_t * volatile pending_blk;
 
 /* Bench scan metrics collected only while scan_on is active. */
 static volatile bool     scan_on;
@@ -172,7 +176,7 @@ static void process_block(const volatile uint16_t *blk)
         return;
     }
 
-    /* 1. Single-cycle (20 ms) RMS for fast trip path, and push into 16-cycle ring. */
+    /* Single-cycle (20 ms) RMS for fast trip path, and push into 16-cycle ring. */
     for (uint8_t ch = 0; ch < ADC_NCH; ch++) {
         BlkSum_t s = block_sums(blk, ch);
         ring[ch][ring_idx] = s;
@@ -181,39 +185,69 @@ static void process_block(const volatile uint16_t *blk)
         *k_ch[ch].raw_u   = to_units(ch, q10);
     }
 
-    if (scan_on) scan_record_peaks(blk);
+    pending_blk = blk;
     ring_idx = (uint8_t)((ring_idx + 1U) & (WIN_BLOCKS - 1U));
     if (ring_fill < WIN_BLOCKS) ring_fill++;
 
-    /* 2. 16-cycle (320 ms) RMS window for display, delay window, and calibration. */
-    for (uint8_t ch = 0; ch < ADC_NCH; ch++) {
-        if (ring_fill < WIN_BLOCKS) {
-            *k_ch[ch].win_u = *k_ch[ch].raw_u;
-            continue;
-        }
-        uint32_t sum   = 0;
-        uint32_t sumsq = 0;
-        for (uint8_t k = 0; k < WIN_BLOCKS; k++) {
-            sum   += ring[ch][k].sum;
-            sumsq += ring[ch][k].sumsq;
-        }
-        uint32_t q10 = isqrt64(var_q20(sum, sumsq, LOG2_SAMPLES_BLOCK + LOG2_WIN_BLOCKS));
-        if (scan_on) {
-            uint8_t sh = LOG2_SAMPLES_BLOCK + LOG2_WIN_BLOCKS;
-            scan_dc[ch] = (uint16_t)((sum + (1UL << (sh - 1U))) >> sh);
-            uint32_t r100 = (q10 * 100UL + 512UL) >> 10;
-            scan_rms100[ch] = (r100 > 65535UL) ? 65535U : (uint16_t)r100;
-        }
-        *k_ch[ch].win_u = to_units(ch, q10);
-    }
-
-    g_sens.blocks++;
-
-    /* 3. Run 20 ms protection trip checks before updating smoothed display values. */
     fsm_on_block(&g_sens);
+    g_sens.blocks++;
+    g_block_ready = true;
+}
 
+void adc_process_pending(void)
+{
+    if (!g_block_ready) return;
+
+    uint32_t sum[ADC_NCH];
+    uint32_t sumsq[ADC_NCH];
+    uint8_t  fill;
+
+    do {
+        g_block_ready = false;
+        const volatile uint16_t *blk = pending_blk;
+        fill = ring_fill;
+        for (uint8_t ch = 0; ch < ADC_NCH; ch++) {
+            uint32_t s  = 0;
+            uint32_t sq = 0;
+            for (uint8_t k = 0; k < fill; k++) {
+                s  += ring[ch][k].sum;
+                sq += ring[ch][k].sumsq;
+            }
+            sum[ch]   = s;
+            sumsq[ch] = sq;
+        }
+        if (scan_on && blk) scan_record_peaks(blk);
+    } while (g_block_ready);
+
+    if (fill == 0U) return;
+
+    /* 16-cycle (320 ms) RMS window for display, delay window, and calibration. */
     for (uint8_t ch = 0; ch < ADC_NCH; ch++) {
+        if (fill < WIN_BLOCKS) {
+            *k_ch[ch].win_u = *k_ch[ch].raw_u;
+        } else {
+            uint32_t q10 = isqrt64(var_q20(sum[ch], sumsq[ch], LOG2_SAMPLES_BLOCK + LOG2_WIN_BLOCKS));
+            if (scan_on) {
+                uint8_t sh = LOG2_SAMPLES_BLOCK + LOG2_WIN_BLOCKS;
+                scan_dc[ch] = (uint16_t)((sum[ch] + (1UL << (sh - 1U))) >> sh);
+                uint32_t r100 = (q10 * 100UL + 512UL) >> 10;
+                scan_rms100[ch] = (r100 > 65535UL) ? 65535U : (uint16_t)r100;
+            }
+            *k_ch[ch].win_u = to_units(ch, q10);
+        }
         *k_ch[ch].disp_u = filter_update(&filt[ch], *k_ch[ch].win_u, k_ch[ch].snap, k_ch[ch].dead);
+    }
+}
+
+void adc_resync(void)
+{
+    warmup = 2U;
+}
+
+void adc_filter_reset(void)
+{
+    for (uint8_t ch = 0; ch < ADC_NCH; ch++) {
+        filt[ch].init = false;
     }
 }
 
@@ -311,16 +345,16 @@ uint16_t adc_read_injected(uint8_t channel)
 
 void adc_service(void)
 {
-    static uint32_t last = 0;
+    static uint32_t last = 1UL;
     static int32_t  vdd_ema_q4 = 0;
 
-    if ((uint32_t)(g_ms - last) < 500UL && last != 0UL) return;
+    if (vdd_ema_q4 != 0 && (uint32_t)(g_ms - last) < 500UL) return;
     last = g_ms ? g_ms : 1UL;
 
     uint32_t sum = 0;
     uint32_t lo  = 0xFFFFFFFFUL;
     uint32_t hi  = 0;
-    for (uint8_t i = 0; i < 10U; i++) {
+    for (uint8_t i = 0; i < 6U; i++) {
         uint32_t r = adc_read_injected(ADC_CH_VREF);
         sum += r;
         if (r < lo) lo = r;
@@ -329,8 +363,8 @@ void adc_service(void)
     sum -= (lo + hi);
     if (sum == 0UL) return;
 
-    /* VREFINT = 1200 mV = (ADC / 1024) * VDD -> VDD = (1200 * 1024 * 8) / sum_of_8. */
-    uint32_t mv = (1200UL * 1024UL * 8UL) / sum;
+    /* VREFINT = 1200 mV = (ADC / 1024) * VDD -> VDD = (1200 * 1024 * 4) / sum_of_4. */
+    uint32_t mv = (1200UL * 1024UL * 4UL) / sum;
     if (mv >= 2800UL && mv <= 5500UL) {
         int32_t x = (int32_t)mv * 16;
         vdd_ema_q4 = (vdd_ema_q4 == 0) ? x : (vdd_ema_q4 + (x - vdd_ema_q4) / 8);
@@ -343,7 +377,10 @@ uint16_t adc_measure_noise_q6(uint8_t which)
     uint64_t acc = 0;
     for (uint8_t n = 0; n < RMS_AVG_BLOCKS; n++) {
         uint32_t b = g_sens.blocks;
-        while (g_sens.blocks == b) hal_wdg_kick();
+        while (g_sens.blocks == b) {
+            hal_wdg_kick();
+            if (g_block_ready) adc_process_pending();
+        }
         uint64_t r = (which < ADC_NCH) ? *k_ch[which].rms_q10 : 0ULL;
         acc += r * r;
     }
